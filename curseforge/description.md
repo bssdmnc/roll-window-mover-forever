@@ -1,50 +1,50 @@
 # Roll Window Mover Forever
 
-Move and resize the **Need / Greed / Pass** loot roll window, collapse noisy roll spam in chat into a single expandable line, and inspect who rolled what and who won. Made for **WoW Forever** (`Interface 16001`, also flagged for Classic Era `11509`).
+Take full control of your **Need / Greed / Pass** loot rolls in **WoW Forever** (and Classic Era). Move and resize the loot roll stack anywhere on screen, turn noisy group roll spam into one clean expandable chat line, and review who rolled what in a built-in Roll History window.
 
-## Features
+## What's New & Key Features
 
-- **Move & Scale Loot Rolls**: Drag the anchor anywhere on screen and scroll to scale (`50%–200%`). Preview the full stack height so loot never overlaps action bars or goes off-screen.
-- **1–10 Visible Rolls + Queue**: Show anywhere from 1 to 10 simultaneous loot roll windows; extra drops wait neatly in queue and appear as you finish rolling.
-- **Chat Roll Anti-Spam**: Suppresses intermediate `selected` and `Roll - X` chat spam and combines each item's roll into **one compact, expandable line**. Click **[+ Rolls (N)]** in chat to expand or collapse all player rolls inline.
-- **Clickable Roll Details & History Ledger**: Click **[Details]** (or **[Rolls]**) next to the item in chat — or hover over it for an instant tooltip — to open the **Roll History** window showing every participant, class color, choice (Need / Greed / Disenchant / Transmog / Pass), `1–100` roll value, and winner. Keeps the last 60 rolls across reloads.
-- **Hide in Combat**: Optional toggle to hide loot roll frames during combat and restore them when combat ends (including rolls that start mid-combat).
-- **Compatible & Lightweight**: Zero external libraries, single Lua file, taint-safe, works with both **Blizzard Chat** and **Chattynator**, supports `C_LootHistory`, and localized in **English (`enUS`)** and **Russian (`ruRU`)**.
+- **Move & Resize Loot Roll Windows**
+  Unlock a visual stack preview, drag the loot roll windows anywhere on your screen, and scroll your mouse wheel to resize them (`50%–200%`) so loot rolls never cover your action bars or unit frames.
+- **Show 1–10 Rolls at Once + Queue**
+  Choose how many loot roll bars are visible at the same time (from 1 up to 10). Any extra drops wait neatly in a queue and appear automatically as you finish rolling.
+- **One-Line Chat Roll Grouping (Anti-Spam)**
+  Replaces walls of *"has selected Greed"* and *"Greed Roll - X"* chat messages with **one clean summary line** per item showing the winner and winning roll. Works seamlessly with both **default Blizzard chat** and **Chattynator**.
+- **Expandable Rolls Right in Chat**
+  Click **[+ Rolls (N)]** on any grouped loot line to expand or collapse every player's choice and roll number right inside your chat window, or hover over it for an instant tooltip preview.
+- **Roll History & Details Window**
+  Click **[Details]** (or **[Rolls]**) in chat, use `/rollmove history`, or `Shift + Right-click` the minimap button to open the **Roll History** window. Inspect the last 60 rolled items with player class colors, roll choices (Need / Greed / Disenchant / Transmog / Pass), `1–100` roll numbers, and the winner.
+- **Interactive Test Mode**
+  Preview 1–10 stacked roll windows anytime with `/rollmove test 4` — click Need, Greed, or Pass to simulate a full party roll and preview the grouped chat output without needing a dungeon group.
+- **Hide in Combat & Quality-of-Life**
+  Optionally hide roll windows while in combat and restore them as soon as combat ends, use the handy minimap button, and enjoy full **English** and **Russian** localization.
 
-## How to use
+## Quick Start
 
-1. Type **/rollmove** (or left-click the minimap button). A stack preview appears showing where the roll window sits and how items grow upwards.
-2. **Drag** any box to place the stack where you want.
-3. **Scroll** over any box to make the windows bigger or smaller.
-4. **Right-click** any box (or type **/rollmove**) to lock and save.
-5. Type **/rollmove test 4** anytime to preview stacked frames, test rolling, and try the collapsible chat summary without waiting for a dungeon drop.
-
-## Commands
-
-- **/rollmove**: show or hide the drag anchor
-- **/rollmove config**: open the graphical settings window
-- **/rollmove history**: open the Roll History & details ledger
-- **/rollmove chatgroup**: toggle grouping roll spam into one expandable chat line
-- **/rollmove chatbtn**: toggle the clickable **[Details]** / **[Rolls]** button in chat
-- **/rollmove test [1-10]**: preview interactive test roll windows and chat roll grouping
-- **/rollmove scale <0.5-2>**: set the roll window scale
-- **/rollmove max <1-10>**: set max simultaneous visible rolls
-- **/rollmove combat**: toggle hiding roll windows while in combat
-- **/rollmove minimap**: toggle the minimap button
-- **/rollmove reset**: restore default Blizzard position and settings
+1. Type **/rollmove** (or left-click the minimap button) to show the stack preview.
+2. **Drag** any preview box to place it where you want.
+3. **Scroll** over any box to scale the windows bigger or smaller.
+4. **Right-click** any box (or type **/rollmove**) to lock and save your layout.
+5. Open **/rollmove config** anytime to customize max visible rolls, combat hiding, chat grouping, and more.
 
 ## Minimap Button
 
-- **Left-click**: unlock or lock the anchor
-- **Right-click**: open settings window
-- **Shift + Left-click**: toggle test roll windows
-- **Shift + Right-click**: open Roll History window
-- **Drag**: position anywhere around the minimap
+- **Left-click**: Unlock or lock the roll window position
+- **Right-click**: Open Settings
+- **Shift + Left-click**: Toggle interactive test rolls
+- **Shift + Right-click**: Open Roll History
+- **Drag**: Move around the minimap
 
-## Details
+## Slash Commands
 
-- Position, settings, and the last 60 roll entries are saved account-wide.
-- Anchor and scale are reapplied automatically whenever a new roll appears, including in combat.
-- Uses `/rollmove` so it doesn't conflict with other loot roll addons.
-
-Source code: https://github.com/bssdmnc/roll-window-mover-forever
+- **/rollmove** — Unlock or lock the loot roll anchor
+- **/rollmove config** — Open the Settings window
+- **/rollmove history** — Open the Roll History window
+- **/rollmove chatgroup** — Toggle grouping roll spam into one expandable chat line
+- **/rollmove chatbtn** — Toggle the clickable **[Details]** / **[Rolls]** button in chat
+- **/rollmove test [1-10]** — Preview test roll windows and simulated chat grouping
+- **/rollmove scale <0.5-2>** — Set window scale
+- **/rollmove max <1-10>** — Set max simultaneous visible rolls
+- **/rollmove combat** — Toggle hiding roll windows during combat
+- **/rollmove minimap** — Show or hide the minimap button
+- **/rollmove reset** — Reset position and settings to default
