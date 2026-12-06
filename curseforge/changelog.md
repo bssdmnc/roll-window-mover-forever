@@ -1,3 +1,8 @@
+## 1.3.4
+
+- Prevented tooltip flicker while hovering loot roll frames by skipping redundant `ApplyAll()` (`ClearAllPoints` / `SetScale` / `EnableMouse`) updates on `LOOT_HISTORY_*` events and unchanged frame states.
+- Guarded `OnHyperlinkLeave` hooks so `Roll Window Mover` only hides `GameTooltip` when it opened the roll summary tooltip itself.
+
 ## 1.3.3
 
 - Fixed loot roll chat pattern compilation (`FormatToPattern` plain percent search and offset regex matching) so roll chat grouping and suppression work properly on `16001` clients and with **Chattynator**.

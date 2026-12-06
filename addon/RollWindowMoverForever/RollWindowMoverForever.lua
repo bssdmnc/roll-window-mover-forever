@@ -56,8 +56,8 @@ local L = {
         or "unlocked. Drag any box, scroll to resize, right-click or /rollmove lock to save.",
     LOCKED_MSG = isRu and "закреплено. Позиция сохранена." or "locked. Position saved.",
     RESET_MSG = isRu and "позиция и настройки сброшены по умолчанию." or "reset to the default Blizzard position and settings.",
-    VERSION_FOOTER = isRu and "Roll Window Mover Forever v1.3.3 | /rollmove help"
-        or "Roll Window Mover Forever v1.3.3 | Type /rollmove help",
+    VERSION_FOOTER = isRu and "Roll Window Mover Forever v1.3.4 | /rollmove help"
+        or "Roll Window Mover Forever v1.3.4 | Type /rollmove help",
 }
 
 local TITLE = L.TITLE
@@ -497,6 +497,10 @@ local function Anchor(frame)
     if applying or not db.point then
         return
     end
+    local p, rel, rp, x, y = frame:GetPoint(1)
+    if frame:GetNumPoints() == 1 and p == "BOTTOM" and rel == mover and rp == "BOTTOM" and x == 0 and y == 0 then
+        return
+    end
     applying = true
     frame:ClearAllPoints()
     frame:SetPoint("BOTTOM", mover, "BOTTOM", 0, 0)
@@ -553,10 +557,9 @@ end
 
 local function ApplyFrameScale(frame, scale)
     local container = _G.GroupLootContainer
-    if container and frame ~= container and IsDescendantOf(frame, container) then
-        frame:SetScale(1)
-    else
-        frame:SetScale(scale)
+    local targetScale = (container and frame ~= container and IsDescendantOf(frame, container)) and 1 or scale
+    if math.abs((frame:GetScale() or 1) - targetScale) > 0.001 then
+        frame:SetScale(targetScale)
     end
 end
 
@@ -565,13 +568,19 @@ local function ApplyCombatVisibility(frame)
         return
     end
     if combatHidden then
-        frame:SetAlpha(0)
-        if frame.EnableMouse then
+        if (frame:GetAlpha() or 1) ~= 0 then
+            frame:SetAlpha(0)
+        end
+        if frame.EnableMouse and not frame.rwmfMouseDisabled then
+            frame.rwmfMouseDisabled = true
             frame:EnableMouse(false)
         end
     else
-        frame:SetAlpha(1)
-        if frame.EnableMouse then
+        if (frame:GetAlpha() or 1) ~= 1 then
+            frame:SetAlpha(1)
+        end
+        if frame.EnableMouse and frame.rwmfMouseDisabled then
+            frame.rwmfMouseDisabled = nil
             frame:EnableMouse(true)
         end
     end
@@ -581,7 +590,9 @@ local function ApplyAll()
     local scale = (db and db.scale) or 1
     for _, frame in ipairs(Targets()) do
         Hook(frame)
-        frame:SetScale(scale)
+        if math.abs((frame:GetScale() or 1) - scale) > 0.001 then
+            frame:SetScale(scale)
+        end
         Anchor(frame)
         ApplyCombatVisibility(frame)
     end
@@ -2361,6 +2372,8 @@ local function LootChatFilter(chatFrame, _, msg, ...)
     return false
 end
 
+local rwmfTooltipActive = false
+
 local function ShowRollLinkTooltip(owner, link)
     if type(link) ~= "string" then
         return
@@ -2373,6 +2386,7 @@ local function ShowRollLinkTooltip(owner, link)
     if not entry then
         return
     end
+    rwmfTooltipActive = true
     GameTooltip:SetOwner(owner, "ANCHOR_CURSOR_RIGHT")
     local r, g, b = ItemQualityColor(entry.itemQuality)
     GameTooltip:AddLine(entry.itemName or "Item", r, g, b)
@@ -2499,7 +2513,10 @@ InstallChatIntegrations = function()
                     end
                 end)
                 handler:HookScript("OnHyperlinkLeave", function()
-                    GameTooltip:Hide()
+                    if rwmfTooltipActive then
+                        rwmfTooltipActive = false
+                        GameTooltip:Hide()
+                    end
                 end)
             end
         end
@@ -2527,7 +2544,8 @@ InstallChatIntegrations = function()
                 end
             end)
             cf:HookScript("OnHyperlinkLeave", function()
-                if GameTooltip:IsShown() then
+                if rwmfTooltipActive and GameTooltip:IsShown() then
+                    rwmfTooltipActive = false
                     GameTooltip:Hide()
                 end
             end)
@@ -3502,6 +3520,7 @@ SafeRegisterEvent(events, "LOOT_HISTORY_ROLL_CHANGED")
 SafeRegisterEvent(events, "LOOT_HISTORY_ROLL_COMPLETE")
 SafeRegisterEvent(events, "LOOT_HISTORY_UPDATE_DROP")
 events:SetScript("OnEvent", function(self, event, arg1, arg2)
+    local skipApplyAll = false
     if event == "ADDON_LOADED" then
         if arg1 == "Chattynator" and db then
             InstallChatIntegrations()
@@ -3606,12 +3625,14 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
             end
         end
     elseif event == "LOOT_HISTORY_ROLL_CHANGED" or event == "LOOT_HISTORY_ROLL_COMPLETE" then
+        skipApplyAll = true
         SyncAllLootHistory()
     elseif event == "LOOT_HISTORY_UPDATE_DROP" then
+        skipApplyAll = true
         SyncDropFromLootHistory(arg1, arg2)
         SyncAllLootHistory()
     end
-    if db then
+    if db and not skipApplyAll then
         ApplyAll()
     end
 end)
