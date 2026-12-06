@@ -56,8 +56,8 @@ local L = {
         or "unlocked. Drag any box, scroll to resize, right-click or /rollmove lock to save.",
     LOCKED_MSG = isRu and "закреплено. Позиция сохранена." or "locked. Position saved.",
     RESET_MSG = isRu and "позиция и настройки сброшены по умолчанию." or "reset to the default Blizzard position and settings.",
-    VERSION_FOOTER = isRu and "Roll Window Mover Forever v1.3.2 | /rollmove help"
-        or "Roll Window Mover Forever v1.3.2 | Type /rollmove help",
+    VERSION_FOOTER = isRu and "Roll Window Mover Forever v1.3.3 | /rollmove help"
+        or "Roll Window Mover Forever v1.3.3 | Type /rollmove help",
 }
 
 local TITLE = L.TITLE
@@ -177,11 +177,6 @@ local hyperlinkHookInstalled = false
 local rollOnLootHooked = false
 local filterRetryScheduled = false
 local filterRetryCount = 0
-local lastFilterError
-local filterCalls = 0
-local lastFilterRaw
-local lastFilterAction
-local lastMatchKind
 
 local function Print(message)
     print(TITLE .. ": " .. message)
@@ -304,7 +299,7 @@ local function CreateFallbackGroupLootFrame(name, id)
         if not rollID then
             return
         end
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetOwner(self, "ANCHOR_CURSOR_RIGHT")
         if IsTestRoll(rollID) then
             local item = testItemsByRollID[tonumber(rollID)]
             local link = item and item.resolvedLink
@@ -1622,6 +1617,9 @@ local function FindOrCreateEntryForChat(itemLink, lootHistoryID, playerName, isR
         if not e.finished and EntryMatchesItem(e, itemLink, itemID) then
             local existing = playerKey and e.participants and e.participants[playerKey]
             local skip = false
+            if lootHistoryID and e.lootHistoryID and e.lootHistoryID ~= lootHistoryID then
+                skip = true
+            end
             if isRollNumber and existing and existing.roll then
                 skip = true
             end
@@ -1915,7 +1913,7 @@ local function FormatToPattern(fmt)
     local pos = 1
     local len = #stripped
     while pos <= len do
-        local pStart = stripped:find("%%", pos, true)
+        local pStart = stripped:find("%", pos, true)
         if not pStart then
             parts[#parts + 1] = EscapeLuaPattern(stripped:sub(pos))
             break
@@ -1928,12 +1926,13 @@ local function FormatToPattern(fmt)
             parts[#parts + 1] = "%%"
             pos = pStart + 2
         else
-            local posIdx, spec = stripped:match("^%%(%d+)%$([sd])", pStart)
+            local tail = stripped:sub(pStart)
+            local posIdx, spec = tail:match("^%%(%d+)%$([sd])")
             local tokenEnd
             if posIdx then
                 tokenEnd = pStart + #posIdx + 2
             else
-                spec = stripped:match("^%%([sd])", pStart)
+                spec = tail:match("^%%([sd])")
                 if spec then
                     tokenEnd = pStart + 1
                 end
@@ -2225,11 +2224,11 @@ end
 local fallbackTick = -1
 local fallbackDecisions = {}
 
-local function CacheChatDecision(lineID, result)
+local function CacheChatDecision(lineID, rawText, result)
     if type(lineID) ~= "number" or lineID <= 0 then
         return
     end
-    chatLineCache[lineID] = result
+    chatLineCache[lineID] = { rawText = rawText, res = result }
     chatLineOrder[#chatLineOrder + 1] = lineID
     if #chatLineOrder > 80 then
         local old = table.remove(chatLineOrder, 1)
@@ -2238,24 +2237,27 @@ local function CacheChatDecision(lineID, result)
 end
 
 local function ProcessLootChatLine(rawText, lineID)
-    if type(lineID) == "number" and lineID > 0 and chatLineCache[lineID] then
-        return chatLineCache[lineID]
+    if type(lineID) == "number" and lineID > 0 then
+        local cached = chatLineCache[lineID]
+        if cached and cached.rawText == rawText then
+            return cached.res
+        end
     end
     local pat, lootHistoryID, itemLink, playerName, rollNumber = MatchLootRollLine(rawText)
     if not pat then
         local res = { action = "pass" }
-        CacheChatDecision(lineID, res)
+        CacheChatDecision(lineID, rawText, res)
         return res
     end
     if pat.kind == "lost" then
         local res = { action = "intermediate" }
-        CacheChatDecision(lineID, res)
+        CacheChatDecision(lineID, rawText, res)
         return res
     end
     if pat.kind == "start" then
         local entry = FindOrCreateEntryForChat(itemLink, lootHistoryID, nil, false, false)
         local res = { action = "intermediate", entry = entry }
-        CacheChatDecision(lineID, res)
+        CacheChatDecision(lineID, rawText, res)
         RefreshHistoryUI()
         return res
     end
@@ -2263,7 +2265,7 @@ local function ProcessLootChatLine(rawText, lineID)
         local entry = FindOrCreateEntryForChat(itemLink, lootHistoryID, playerName, pat.kind == "roll", false)
         RecordParticipant(entry, playerName, pat.choice, rollNumber, pat.isSelf)
         local res = { action = "intermediate", entry = entry }
-        CacheChatDecision(lineID, res)
+        CacheChatDecision(lineID, rawText, res)
         RefreshHistoryUI()
         return res
     end
@@ -2296,11 +2298,11 @@ local function ProcessLootChatLine(rawText, lineID)
         end
         RefreshHistoryUI()
         local res = { action = "outcome", entry = entry }
-        CacheChatDecision(lineID, res)
+        CacheChatDecision(lineID, rawText, res)
         return res
     end
     local res = { action = "pass" }
-    CacheChatDecision(lineID, res)
+    CacheChatDecision(lineID, rawText, res)
     return res
 end
 
@@ -2337,29 +2339,18 @@ local function LootChatFilter(chatFrame, _, msg, ...)
     if type(cleanMsg) ~= "string" then
         return false
     end
-    filterCalls = filterCalls + 1
-    lastFilterRaw = cleanMsg
     local lineID = Plain(select(10, ...))
     local ok, res = pcall(ProcessChatMessageDeduplicated, chatFrame, cleanMsg, lineID)
-    if not ok then
-        lastFilterError = tostring(res)
-        lastFilterAction = "error"
+    if not ok or not res then
         return false
     end
-    if not res then
-        lastFilterAction = "none"
-        return false
-    end
-    lastFilterAction = res.action or "none"
     if res.action == "intermediate" then
-        lastMatchKind = "intermediate"
         if db.groupRollChat then
             return true
         end
         return false
     end
     if res.action == "outcome" and res.entry then
-        lastMatchKind = "outcome"
         if db.groupRollChat then
             return false, FormatEntryChatText(res.entry), ...
         elseif db.chatRollButton then
@@ -2367,7 +2358,6 @@ local function LootChatFilter(chatFrame, _, msg, ...)
             return false, cleanMsg .. btn, ...
         end
     end
-    lastMatchKind = res.action
     return false
 end
 
@@ -2431,21 +2421,15 @@ local function TryInstallChatFilter()
     end
     local installed = false
     if ChatFrameUtil and type(ChatFrameUtil.AddMessageEventFilter) == "function" then
-        local ok, err = pcall(ChatFrameUtil.AddMessageEventFilter, "CHAT_MSG_LOOT", LootChatFilter)
+        local ok = pcall(ChatFrameUtil.AddMessageEventFilter, "CHAT_MSG_LOOT", LootChatFilter)
         if ok then
             installed = true
-            lastFilterError = nil
-        else
-            lastFilterError = tostring(err)
         end
     end
     if not installed and type(ChatFrame_AddMessageEventFilter) == "function" then
-        local ok, err = pcall(ChatFrame_AddMessageEventFilter, "CHAT_MSG_LOOT", LootChatFilter)
+        local ok = pcall(ChatFrame_AddMessageEventFilter, "CHAT_MSG_LOOT", LootChatFilter)
         if ok then
             installed = true
-            lastFilterError = nil
-        elseif not lastFilterError then
-            lastFilterError = tostring(err)
         end
     end
     if installed then
@@ -2692,7 +2676,7 @@ local function CreateHistoryUI()
     detailIconBtn:SetScript("OnEnter", function(self)
         local entry = selectedHistoryId and GetEntryById(selectedHistoryId)
         if entry and entry.itemLink then
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetOwner(self, "ANCHOR_CURSOR_RIGHT")
             GameTooltip:SetHyperlink(entry.itemLink)
             GameTooltip:Show()
         end
@@ -2991,7 +2975,31 @@ RecordStartLootRoll = function(rollID)
         return
     end
     local okLink, itemLink = pcall(GetLootRollItemLink or function() return nil end, rollID)
-    CreateRollEntry(okLink and Plain(itemLink) or nil, rollID, nil, Plain(texture), Plain(quality), Plain(itemName))
+    local plainLink = okLink and Plain(itemLink) or nil
+    local plainIcon = Plain(texture)
+    local plainQuality = Plain(quality)
+    local plainName = Plain(itemName)
+    local itemID = ExtractItemID(plainLink)
+    for _, e in ipairs(activeRollEntries) do
+        if not e.finished and not e.rollID and (EntryMatchesItem(e, plainLink, itemID) or (not itemID and plainName and e.itemName == plainName)) then
+            e.rollID = rollID
+            if plainLink and (not e.itemLink or not e.itemLink:find("|Hitem:", 1, true)) then
+                e.itemLink = plainLink
+            end
+            if plainIcon and (not e.itemIcon or e.itemIcon == "Interface\\Icons\\INV_Misc_QuestionMark") then
+                e.itemIcon = plainIcon
+            end
+            if plainQuality and (not e.itemQuality or e.itemQuality <= 1) then
+                e.itemQuality = plainQuality
+            end
+            if plainName and (not e.itemName or e.itemName == "Item") then
+                e.itemName = plainName
+            end
+            RefreshHistoryUI()
+            return
+        end
+    end
+    CreateRollEntry(plainLink, rollID, nil, plainIcon, plainQuality, plainName)
     RefreshHistoryUI()
 end
 
@@ -3093,7 +3101,7 @@ local function CreateMinimapButton()
         end
     end)
     btn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetOwner(self, "ANCHOR_CURSOR_RIGHT")
         GameTooltip:AddLine(TITLE)
         GameTooltip:AddLine(L.MINIMAP_LCLICK, 1, 1, 1)
         GameTooltip:AddLine(L.MINIMAP_RCLICK, 1, 1, 1)
@@ -3320,53 +3328,7 @@ local function PrintHelp()
     print("  /rollmove combat - toggle hide in combat")
     print("  /rollmove minimap - toggle minimap button")
     print("  /rollmove test [1-10] - preview test roll windows")
-    print("  /rollmove debug - show loot filter & parser diagnostics")
     print("  /rollmove reset - restore default position and settings")
-end
-
-local function EscapePipes(text)
-    if type(text) ~= "string" then
-        return tostring(text)
-    end
-    return (text:gsub("|", "||"))
-end
-
-local function PrintDebugInfo()
-    local function IsInFilterList()
-        local getFilters = (ChatFrameUtil and ChatFrameUtil.GetMessageEventFilters) or ChatFrame_GetMessageEventFilters
-        if type(getFilters) ~= "function" then
-            return "no-getter"
-        end
-        local ok, list = pcall(getFilters, "CHAT_MSG_LOOT")
-        if not ok or type(list) ~= "table" then
-            return "err"
-        end
-        for _, fn in pairs(list) do
-            if fn == LootChatFilter then
-                return "yes (" .. #list .. " total)"
-            end
-        end
-        return "no (" .. #list .. " total)"
-    end
-    local pats = GetRollPatterns()
-    Print("debug:")
-    print("  filterInstalled=" .. tostring(chatFilterInstalled)
-        .. ", inList=" .. IsInFilterList()
-        .. ", retries=" .. tostring(filterRetryCount)
-        .. ", chattynator=" .. tostring(chattynatorModifierInstalled))
-    print("  lastErr=" .. EscapePipes(lastFilterError or "none")
-        .. ", calls=" .. tostring(filterCalls)
-        .. ", action=" .. tostring(lastFilterAction or "none")
-        .. ", match=" .. tostring(lastMatchKind or "none"))
-    print("  patterns=" .. tostring(#pats)
-        .. ", activeEntries=" .. tostring(#activeRollEntries)
-        .. ", self=" .. tostring(PlayerSelfName()))
-    print("  GREED=" .. EscapePipes(_G.LOOT_ROLL_GREED))
-    print("  ROLLED_GREED=" .. EscapePipes(_G.LOOT_ROLL_ROLLED_GREED))
-    print("  WON=" .. EscapePipes(_G.LOOT_ROLL_WON))
-    if lastFilterRaw then
-        print("  lastRaw=" .. EscapePipes(lastFilterRaw))
-    end
 end
 
 SLASH_ROLLWINDOWMOVERFOREVER1 = "/rollmove"
@@ -3414,8 +3376,6 @@ SlashCmdList.ROLLWINDOWMOVERFOREVER = function(input)
         ToggleSettings()
     elseif command == "history" or command == "log" or command == "rolls" then
         ToggleHistoryWindow()
-    elseif command == "debug" then
-        PrintDebugInfo()
     elseif command == "chatgroup" then
         db.groupRollChat = not db.groupRollChat
         Print("group roll spam: " .. (db.groupRollChat and "|cff33ff99enabled|r" or "|cffff3333disabled|r"))

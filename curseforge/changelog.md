@@ -1,3 +1,9 @@
+## 1.3.3
+
+- Fixed loot roll chat pattern compilation (`FormatToPattern` plain percent search and offset regex matching) so roll chat grouping and suppression work properly on `16001` clients and with **Chattynator**.
+- Merged `START_LOOT_ROLL` and chat `lootHistoryID` tracking so each item creates a single Roll History entry without duplicates.
+- Guarded `lineID` chat filter deduplication against matching different raw messages, and anchored hover tooltips to `ANCHOR_CURSOR_RIGHT`.
+
 ## 1.3.2
 
 - Fixed delayed `CHAT_MSG_LOOT` filter registration (`CreateSecureFiltersArray` startup race on `16001` clients) with automatic `C_Timer.After` retries.
