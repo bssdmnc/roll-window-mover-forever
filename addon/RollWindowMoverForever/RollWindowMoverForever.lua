@@ -20,6 +20,14 @@ local L = {
     SHOW_MINIMAP = isRu and "Показывать кнопку у миникарты" or "Show Minimap button",
     GROUP_CHAT = isRu and "Группировать спам роллов в одно сообщение" or "Group roll spam into one expandable chat line",
     CHAT_BUTTON = isRu and "Кнопка [Роллы] в чате для открытия сводки" or "Add clickable [Rolls] button on loot roll messages",
+    SHOW_LIVE_ROLLS = isRu and "Окно «Кто что нажал» на экране во время ролла" or "Show live 'Who rolled what' window during rolls",
+    SHOW_BUTTON_COUNTS = isRu and "Счётчики и подсказки игроков на кнопках ролла" or "Show vote counts & player names on roll buttons",
+    LIVE_TITLE = isRu and "|cff33ff99Кто что нажал|r" or "|cff33ff99Live Rolls|r",
+    LIVE_PREVIEW_HINT = isRu and "Окно «Кто что нажал»\nТащите для переноса\nКолесо (в режиме якоря) — масштаб"
+        or "Live Roll Votes\nDrag to move\nScroll (while unlocked) to resize",
+    WAITING_ROLLS = isRu and "Ожидание голосов..." or "Waiting for votes...",
+    MORE_PLAYERS = isRu and "+%d ещё" or "+%d more",
+    MORE_ITEMS_LIVE = isRu and "И ещё %d предм..." or "+%d more item(s)...",
     PREVIEW_ROLLS = isRu and "Тест окон ролла:" or "Preview Test Rolls:",
     ITEM_1 = isRu and "1 предмет" or "1 Item",
     ITEM_4 = isRu and "4 предмета" or "4 Items",
@@ -56,8 +64,8 @@ local L = {
         or "unlocked. Drag any box, scroll to resize, right-click or /rollmove lock to save.",
     LOCKED_MSG = isRu and "закреплено. Позиция сохранена." or "locked. Position saved.",
     RESET_MSG = isRu and "позиция и настройки сброшены по умолчанию." or "reset to the default Blizzard position and settings.",
-    VERSION_FOOTER = isRu and "Roll Window Mover Forever v1.3.4 | /rollmove help"
-        or "Roll Window Mover Forever v1.3.4 | Type /rollmove help",
+    VERSION_FOOTER = isRu and "Roll Window Mover Forever v1.4.0 | /rollmove help"
+        or "Roll Window Mover Forever v1.4.0 | Type /rollmove help",
 }
 
 local TITLE = L.TITLE
@@ -65,6 +73,11 @@ local MOVER_WIDTH, MOVER_HEIGHT = 280, 72
 local MIN_SCALE, MAX_SCALE, SCALE_STEP = 0.5, 2, 0.05
 local DEFAULT_X, DEFAULT_Y = 0, 200
 local MAX_HISTORY = 60
+local LIVE_LINGER_SECONDS = 2
+local LIVE_ACTIVE_TTL = 180
+local LIVE_MAX_CARDS = 6
+local LIVE_MAX_INLINE_NAMES = 6
+local LIVE_WIDTH = 248
 local TEST_ROLL_TIME = 60000
 local TEST_ITEMS = {
     {
@@ -149,6 +162,7 @@ local mover
 local minimapBtn
 local settingsFrame
 local historyFrame
+local liveFrame
 local selectedHistoryId
 local combatHidden = false
 local stoppingTest = false
@@ -158,6 +172,7 @@ local hooked = {}
 local blizzardPoints = {}
 local testActive = false
 local testStarted
+local testGen = 0
 local realGetLootRollItemInfo
 local realGetLootRollTimeLeft
 local realGetLootRollItemLink
@@ -175,6 +190,7 @@ local chatFilterInstalled = false
 local chattynatorModifierInstalled = false
 local hyperlinkHookInstalled = false
 local rollOnLootHooked = false
+local confirmLootRollHooked = false
 local filterRetryScheduled = false
 local filterRetryCount = 0
 
@@ -216,6 +232,11 @@ end
 local HookFrameLifecycle
 local OpenRollDetails
 local RefreshHistoryUI
+local RefreshLiveUI
+local RefreshButtonBadges
+local RefreshLiveRollVisuals
+local SetupFrameRollButtons
+local PlaceLiveFrame
 
 local function AddSlotBorder(slotFrame, r, g, b, a)
     local top = slotFrame:CreateTexture(nil, "BORDER")
@@ -597,8 +618,14 @@ local function ApplyAll()
         ApplyCombatVisibility(frame)
     end
     for _, frame in ipairs(AllGroupLootFrames()) do
+        if HookFrameLifecycle then
+            HookFrameLifecycle(frame)
+        end
         ApplyFrameScale(frame, scale)
         ApplyCombatVisibility(frame)
+    end
+    if liveFrame then
+        ApplyCombatVisibility(liveFrame)
     end
 end
 
@@ -656,6 +683,9 @@ local function SavePosition()
     local point, _, relativePoint, x, y = mover:GetPoint(1)
     db.point, db.relativePoint, db.x, db.y = point, relativePoint, x, y
     ApplyAll()
+    if not db.livePoint and PlaceLiveFrame then
+        PlaceLiveFrame()
+    end
 end
 
 local function SetScale(value)
@@ -675,6 +705,9 @@ local function Unlock()
     end
     mover:Show()
     ResizeMover()
+    if RefreshLiveUI then
+        RefreshLiveUI()
+    end
     Print(L.UNLOCKED_MSG)
     if settingsFrame and settingsFrame.Refresh then
         settingsFrame:Refresh()
@@ -687,6 +720,9 @@ local function Lock()
     end
     mover:Hide()
     SavePosition()
+    if RefreshLiveUI then
+        RefreshLiveUI()
+    end
     Print(L.LOCKED_MSG)
     if settingsFrame and settingsFrame.Refresh then
         settingsFrame:Refresh()
@@ -751,13 +787,20 @@ local function RestoreRollApi()
     realGetLootRollItemInfo, realGetLootRollTimeLeft, realGetLootRollItemLink = nil, nil, nil
 end
 
-local function StopTest()
+local function StopTest(keepLingering)
     if stoppingTest then
         return
     end
     stoppingTest = true
     testActive = false
+    testGen = testGen + 1
     rollQueue = {}
+    for i = #activeRollEntries, 1, -1 do
+        local e = activeRollEntries[i]
+        if e.isTest and (not keepLingering or not e.finished) then
+            table.remove(activeRollEntries, i)
+        end
+    end
     for i = 1, 10 do
         local frame = _G["GroupLootFrame" .. i]
         if frame then
@@ -794,20 +837,30 @@ local function StopTest()
     end
     RestoreRollApi()
     stoppingTest = false
+    if RefreshLiveRollVisuals then
+        RefreshLiveRollVisuals()
+    end
 end
 
 local function Reset()
     db.point, db.relativePoint, db.x, db.y = nil, nil, nil, nil
+    db.livePoint, db.liveRelativePoint, db.liveX, db.liveY = nil, nil, nil, nil
     db.scale = 1
+    db.liveScale = 1
     db.maxItems = 4
     db.hideInCombat = false
     db.showMinimapButton = true
     db.groupRollChat = true
     db.chatRollButton = true
+    db.showLiveRolls = true
+    db.showButtonCounts = true
     mover:Hide()
     StopTest()
     PlaceMover()
     ResizeMover()
+    if PlaceLiveFrame then
+        PlaceLiveFrame()
+    end
     for _, frame in ipairs(Targets()) do
         frame:SetScale(1)
         local saved = blizzardPoints[frame]
@@ -826,6 +879,9 @@ local function Reset()
     end
     if settingsFrame and settingsFrame.Refresh then
         settingsFrame:Refresh()
+    end
+    if RefreshLiveRollVisuals then
+        RefreshLiveRollVisuals()
     end
     Print(L.RESET_MSG)
 end
@@ -996,6 +1052,13 @@ local function HookTestFrame(frame)
     end
 end
 
+local RecordTestRollResult
+local RecordStartLootRoll
+local SyncAllLootHistory
+local InstallChatIntegrations
+local ToggleHistoryWindow
+local PrepareTestLiveEntry
+
 CheckRollQueue = function()
     local maxAllowed = (db and db.maxItems) or 4
     if testActive then
@@ -1007,12 +1070,18 @@ CheckRollQueue = function()
                     frame.rollID = nextRoll.rollID
                     frame.rollTime = nextRoll.rollTime
                     HookTestFrame(frame)
+                    if PrepareTestLiveEntry then
+                        PrepareTestLiveEntry(testItemsByRollID[nextRoll.rollID])
+                    end
                     frame:Show()
                     break
                 end
             end
         end
         UpdateTestStackLayout()
+        if RefreshLiveRollVisuals then
+            RefreshLiveRollVisuals()
+        end
     else
         while #rollQueue > 0 and #ActiveRollFrames() < maxAllowed do
             local nextRoll = table.remove(rollQueue, 1)
@@ -1028,22 +1097,25 @@ CheckRollQueue = function()
     end
 end
 
-local RecordTestRollResult
-local RecordStartLootRoll
-local SyncAllLootHistory
-local InstallChatIntegrations
-local ToggleHistoryWindow
-
 HookFrameLifecycle = function(frame)
     if not frame or type(frame.HookScript) ~= "function" or hooked["lifecycle" .. tostring(frame)] then
         return
     end
     hooked["lifecycle" .. tostring(frame)] = true
+    if SetupFrameRollButtons then
+        SetupFrameRollButtons(frame)
+    end
     frame:HookScript("OnShow", function(self)
         if db then
             ApplyFrameScale(self, db.scale or 1)
         end
         ApplyCombatVisibility(self)
+        if SetupFrameRollButtons then
+            SetupFrameRollButtons(self)
+        end
+        if RefreshButtonBadges then
+            RefreshButtonBadges()
+        end
     end)
     frame:HookScript("OnHide", function(self)
         if not testActive and not stoppingTest then
@@ -1052,6 +1124,9 @@ HookFrameLifecycle = function(frame)
                 pcall(GroupLootContainer_RemoveFrame, container, self)
             end
             CheckRollQueue()
+        end
+        if RefreshButtonBadges then
+            RefreshButtonBadges()
         end
     end)
 end
@@ -1087,7 +1162,7 @@ function DismissTestRoll(rollID, rollType)
     UpdateTestStackLayout()
 
     if #TestFrames() == 0 and #rollQueue == 0 then
-        StopTest()
+        StopTest(true)
     end
 end
 
@@ -1150,11 +1225,15 @@ local function StartTest(count)
     end
 
     testActive = true
+    testGen = testGen + 1
     local maxAllowed = db.maxItems or 4
     local initialShow = math.min(count, maxAllowed)
 
     for i = 1, initialShow do
         local testItem = TEST_ITEMS[i]
+        if PrepareTestLiveEntry then
+            PrepareTestLiveEntry(testItem)
+        end
         local frame = _G["GroupLootFrame" .. i]
         if frame then
             frame.rollID = testItem.rollID
@@ -1189,6 +1268,10 @@ local function StartTest(count)
 
     for _, frame in ipairs(frames) do
         HookTestFrame(frame)
+    end
+
+    if RefreshLiveRollVisuals then
+        RefreshLiveRollVisuals()
     end
 
     local queuedNotice = (#rollQueue > 0) and (" (" .. #rollQueue .. " in queue)") or ""
@@ -1545,7 +1628,7 @@ local function AddEntryToHistory(entry)
     end
 end
 
-local function CreateRollEntry(itemLink, rollID, lootHistoryID, icon, quality, itemName)
+local function CreateRollEntry(itemLink, rollID, lootHistoryID, icon, quality, itemName, skipHistory)
     local itemID = ExtractItemID(itemLink)
     local resolvedName = itemName or ExtractItemName(itemLink)
     local resolvedQuality = quality
@@ -1577,12 +1660,32 @@ local function CreateRollEntry(itemLink, rollID, lootHistoryID, icon, quality, i
         participants = {},
         participantOrder = 0,
     }
-    AddEntryToHistory(entry)
+    if not skipHistory then
+        AddEntryToHistory(entry)
+    end
     table.insert(activeRollEntries, entry)
     if lootHistoryID then
         lootHistoryEntries[lootHistoryID] = entry
     end
     return entry
+end
+
+local function MarkEntryFinished(entry)
+    if not entry then
+        return
+    end
+    if not entry.finished then
+        entry.finished = true
+    end
+    entry.finishedAt = entry.finishedAt or time()
+    entry.finishedClientTime = entry.finishedClientTime or (GetTime and GetTime() or 0)
+    if C_Timer and C_Timer.After then
+        C_Timer.After(LIVE_LINGER_SECONDS + 0.25, function()
+            if RefreshLiveUI then
+                RefreshLiveUI()
+            end
+        end)
+    end
 end
 
 local function PruneActiveEntries()
@@ -1809,10 +1912,7 @@ local function SyncEntryFromLootHistory(entry)
                                     entry.winIsSelf = p.isSelf
                                     entry.winType = p.choice or entry.winType
                                     entry.winRoll = p.roll or entry.winRoll
-                                    if not entry.finished then
-                                        entry.finished = true
-                                        entry.finishedAt = entry.finishedAt or now
-                                    end
+                                    MarkEntryFinished(entry)
                                 end
                             end
                         end
@@ -1871,16 +1971,16 @@ local function SyncDropFromLootHistory(encounterID, lootListID)
                     targetEntry.winIsSelf = p.isSelf
                     targetEntry.winType = p.choice or targetEntry.winType
                     targetEntry.winRoll = p.roll or targetEntry.winRoll
-                    if not targetEntry.finished then
-                        targetEntry.finished = true
-                        targetEntry.finishedAt = targetEntry.finishedAt or time()
-                    end
+                    MarkEntryFinished(targetEntry)
                 end
             end
         end
     end
     InvalidateEntryInChat(targetEntry)
     RefreshHistoryUI()
+    if RefreshLiveRollVisuals then
+        RefreshLiveRollVisuals()
+    end
 end
 
 local function StripLootHistoryTag(fmt)
@@ -2015,12 +2115,19 @@ local function GetRollPatterns()
 
     add("LOOT_ROLL_ROLLED_NEED_ROLE_BONUS_SELF", { kind = "roll", choice = "need", isSelf = true })
     add("LOOT_ROLL_ROLLED_NEED_ROLE_BONUS", { kind = "roll", choice = "need" })
+    add("LOOT_ROLL_ROLLED_NEED_SELF", { kind = "roll", choice = "need", isSelf = true })
     add("LOOT_ROLL_ROLLED_NEED", { kind = "roll", choice = "need" })
+    add("LOOT_ROLL_ROLLED_GREED_SELF", { kind = "roll", choice = "greed", isSelf = true })
     add("LOOT_ROLL_ROLLED_GREED", { kind = "roll", choice = "greed" })
+    add("LOOT_ROLL_ROLLED_DE_SELF", { kind = "roll", choice = "de", isSelf = true })
     add("LOOT_ROLL_ROLLED_DE", { kind = "roll", choice = "de" })
+    add("LOOT_ROLL_ROLLED_DISENCHANT_SELF", { kind = "roll", choice = "de", isSelf = true })
     add("LOOT_ROLL_ROLLED_DISENCHANT", { kind = "roll", choice = "de" })
+    add("LOOT_ROLL_ROLLED_TRANSMOG_SELF", { kind = "roll", choice = "transmog", isSelf = true })
     add("LOOT_ROLL_ROLLED_TRANSMOG", { kind = "roll", choice = "transmog" })
 
+    add("LOOT_ROLL_NEED_SELF_ROLE_BONUS", { kind = "select", choice = "need", isSelf = true })
+    add("LOOT_ROLL_NEED_ROLE_BONUS", { kind = "select", choice = "need", isSelf = false })
     add("LOOT_ROLL_NEED_SELF", { kind = "select", choice = "need", isSelf = true })
     add("LOOT_ROLL_NEED", { kind = "select", choice = "need", isSelf = false })
     add("LOOT_ROLL_GREED_SELF", { kind = "select", choice = "greed", isSelf = true })
@@ -2267,25 +2374,32 @@ local function ProcessLootChatLine(rawText, lineID)
     end
     if pat.kind == "start" then
         local entry = FindOrCreateEntryForChat(itemLink, lootHistoryID, nil, false, false)
+        entry.liveDismissed = false
         local res = { action = "intermediate", entry = entry }
         CacheChatDecision(lineID, rawText, res)
         RefreshHistoryUI()
+        if RefreshLiveRollVisuals then
+            RefreshLiveRollVisuals()
+        end
         return res
     end
     if pat.kind == "select" or pat.kind == "roll" then
         local entry = FindOrCreateEntryForChat(itemLink, lootHistoryID, playerName, pat.kind == "roll", false)
+        entry.liveDismissed = false
         RecordParticipant(entry, playerName, pat.choice, rollNumber, pat.isSelf)
         local res = { action = "intermediate", entry = entry }
         CacheChatDecision(lineID, rawText, res)
         RefreshHistoryUI()
+        if RefreshLiveRollVisuals then
+            RefreshLiveRollVisuals()
+        end
         return res
     end
     if pat.kind == "allPassed" or pat.kind == "outcome" then
         local entry = FindOrCreateEntryForChat(itemLink, lootHistoryID, playerName, false, true)
         if pat.kind == "allPassed" then
             entry.allPassed = true
-            entry.finished = true
-            entry.finishedAt = time()
+            MarkEntryFinished(entry)
             SyncEntryFromLootHistory(entry)
         else
             local winnerName = pat.isSelf and PlayerSelfName() or (playerName or "?")
@@ -2304,10 +2418,12 @@ local function ProcessLootChatLine(rawText, lineID)
                 entry.winType = pat.choice
                 entry.winRoll = rollNumber
             end
-            entry.finished = true
-            entry.finishedAt = time()
+            MarkEntryFinished(entry)
         end
         RefreshHistoryUI()
+        if RefreshLiveRollVisuals then
+            RefreshLiveRollVisuals()
+        end
         local res = { action = "outcome", entry = entry }
         CacheChatDecision(lineID, rawText, res)
         return res
@@ -2587,43 +2703,110 @@ local TEST_NPC_PARTY = {
     { name = "Valeera", class = "ROGUE" },
 }
 
-RecordTestRollResult = function(testItem, rollType)
+PrepareTestLiveEntry = function(testItem)
     if not testItem then
-        return
+        return nil
     end
-    local typeMap = { [0] = "pass", [1] = "need", [2] = "greed", [3] = "de", [4] = "transmog" }
-    local selfChoice = typeMap[rollType] or "pass"
+    for i = #activeRollEntries, 1, -1 do
+        local e = activeRollEntries[i]
+        if e.isTest and e.rollID == testItem.rollID and not e.finished then
+            e.liveDismissed = false
+            return e
+        end
+    end
     local entry = CreateRollEntry(
         testItem.resolvedLink or ("item:" .. testItem.id),
         testItem.rollID,
         nil,
         testItem.resolvedIcon or testItem.icon,
         testItem.resolvedQuality or testItem.quality,
-        testItem.resolvedName or testItem.name
+        testItem.resolvedName or testItem.name,
+        true
     )
     entry.isTest = true
+    entry.testGen = testGen
+    local gen = testGen
+    if C_Timer and C_Timer.After then
+        for idx, npc in ipairs(TEST_NPC_PARTY) do
+            local delay = 0.45 * idx + math.random() * 0.25
+            C_Timer.After(delay, function()
+                if not testActive or entry.testGen ~= gen or entry.finished then
+                    return
+                end
+                local r = math.random(1, 100)
+                local npcChoice
+                if idx <= 2 then
+                    npcChoice = (r <= 40 and "need") or (r <= 75 and "greed") or (r <= 90 and "de") or "pass"
+                else
+                    npcChoice = (r <= 25 and "need") or (r <= 70 and "greed") or "pass"
+                end
+                local npcRoll = (npcChoice ~= "pass") and math.random(1, 100) or nil
+                entry.liveDismissed = false
+                RecordParticipant(entry, npc.name, npcChoice, npcRoll, false, npc.class)
+                if RefreshLiveRollVisuals then
+                    RefreshLiveRollVisuals()
+                end
+            end)
+        end
+    end
+    return entry
+end
+
+RecordTestRollResult = function(testItem, rollType)
+    if not testItem then
+        return
+    end
+    local typeMap = { [0] = "pass", [1] = "need", [2] = "greed", [3] = "de", [4] = "transmog" }
+    local selfChoice = typeMap[rollType] or "pass"
+    local entry
+    for i = #activeRollEntries, 1, -1 do
+        local e = activeRollEntries[i]
+        if e.isTest and e.rollID == testItem.rollID and not e.finished then
+            entry = e
+            break
+        end
+    end
+    if not entry then
+        entry = CreateRollEntry(
+            testItem.resolvedLink or ("item:" .. testItem.id),
+            testItem.rollID,
+            nil,
+            testItem.resolvedIcon or testItem.icon,
+            testItem.resolvedQuality or testItem.quality,
+            testItem.resolvedName or testItem.name,
+            true
+        )
+        entry.isTest = true
+    end
+    AddEntryToHistory(entry)
     local selfRoll = (selfChoice ~= "pass") and math.random(1, 100) or nil
     local _, selfClass = UnitClass("player")
     RecordParticipant(entry, PlayerSelfName(), selfChoice, selfRoll, true, selfClass)
 
-    local allPassTest = (selfChoice == "pass" and math.random(1, 4) == 1)
+    local allPassTest = (selfChoice == "pass" and math.random(1, 4) == 1 and CountParticipants(entry) <= 1)
     for idx, npc in ipairs(TEST_NPC_PARTY) do
-        local npcChoice = "pass"
-        local npcRoll = nil
-        if not allPassTest then
-            local r = math.random(1, 100)
-            if selfChoice == "need" then
-                npcChoice = (r <= 45 and "need") or (r <= 80 and "greed") or "pass"
-            elseif idx <= 2 then
-                npcChoice = (r <= 65 and "greed") or (r <= 85 and "de") or "pass"
-            else
-                npcChoice = (r <= 50 and "greed") or "pass"
+        local key = ShortName(npc.name):lower()
+        local existing = entry.participants and entry.participants[key]
+        if not existing then
+            local npcChoice = "pass"
+            local npcRoll = nil
+            if not allPassTest then
+                local r = math.random(1, 100)
+                if selfChoice == "need" then
+                    npcChoice = (r <= 45 and "need") or (r <= 80 and "greed") or "pass"
+                elseif idx <= 2 then
+                    npcChoice = (r <= 65 and "greed") or (r <= 85 and "de") or "pass"
+                else
+                    npcChoice = (r <= 50 and "greed") or "pass"
+                end
+                if npcChoice ~= "pass" then
+                    npcRoll = math.random(1, 100)
+                end
             end
-            if npcChoice ~= "pass" then
-                npcRoll = math.random(1, 100)
-            end
+            RecordParticipant(entry, npc.name, npcChoice, npcRoll, false, npc.class)
+        elseif existing.choice ~= "pass" and not existing.roll then
+            existing.roll = math.random(1, 100)
         end
-        RecordParticipant(entry, npc.name, npcChoice, npcRoll, false, npc.class)
     end
 
     local sorted = SortedParticipants(entry)
@@ -2638,9 +2821,11 @@ RecordTestRollResult = function(testItem, rollType)
     else
         entry.allPassed = true
     end
-    entry.finished = true
-    entry.finishedAt = time()
+    MarkEntryFinished(entry)
     RefreshHistoryUI()
+    if RefreshLiveRollVisuals then
+        RefreshLiveRollVisuals()
+    end
     EmitEntryToChat(entry)
 end
 
@@ -3001,6 +3186,7 @@ RecordStartLootRoll = function(rollID)
     for _, e in ipairs(activeRollEntries) do
         if not e.finished and not e.rollID and (EntryMatchesItem(e, plainLink, itemID) or (not itemID and plainName and e.itemName == plainName)) then
             e.rollID = rollID
+            e.liveDismissed = false
             if plainLink and (not e.itemLink or not e.itemLink:find("|Hitem:", 1, true)) then
                 e.itemLink = plainLink
             end
@@ -3014,11 +3200,17 @@ RecordStartLootRoll = function(rollID)
                 e.itemName = plainName
             end
             RefreshHistoryUI()
+            if RefreshLiveRollVisuals then
+                RefreshLiveRollVisuals()
+            end
             return
         end
     end
     CreateRollEntry(plainLink, rollID, nil, plainIcon, plainQuality, plainName)
     RefreshHistoryUI()
+    if RefreshLiveRollVisuals then
+        RefreshLiveRollVisuals()
+    end
 end
 
 SyncAllLootHistory = function()
@@ -3028,6 +3220,661 @@ SyncAllLootHistory = function()
         end
     end
     RefreshHistoryUI()
+    if RefreshLiveRollVisuals then
+        RefreshLiveRollVisuals()
+    end
+end
+
+local CHOICE_ORDER = { "need", "greed", "de", "transmog", "pass" }
+
+local CHOICE_RGB = {
+    need = { 0.2, 1, 0.4 },
+    greed = { 1, 0.82, 0.1 },
+    de = { 0.8, 0.45, 1 },
+    transmog = { 1, 0.45, 0.8 },
+    pass = { 0.72, 0.72, 0.72 },
+}
+
+local function ChoiceIconTexture(choice)
+    if choice == "need" then
+        return "Interface\\Buttons\\UI-GroupLoot-Dice-Up"
+    elseif choice == "greed" then
+        return "Interface\\Buttons\\UI-GroupLoot-Coin-Up"
+    elseif choice == "de" then
+        return "Interface\\Buttons\\UI-GroupLoot-DE-Up"
+    elseif choice == "transmog" then
+        local f1 = _G.GroupLootFrame1
+        local tBtn = f1 and (f1.TransmogButton or _G.GroupLootFrame1TransmogButton)
+        local tex = tBtn and tBtn.GetNormalTexture and tBtn:GetNormalTexture()
+        local path = tex and tex.GetTexture and tex:GetTexture()
+        if path then
+            return path
+        end
+        return "Interface\\Minimap\\Tracking\\Transmogrifier"
+    elseif choice == "pass" then
+        return "Interface\\Buttons\\UI-GroupLoot-Pass-Up"
+    end
+    return "Interface\\Buttons\\UI-GroupLoot-Dice-Up"
+end
+
+local function FindActiveEntryByRollID(rollID)
+    if not rollID then
+        return nil
+    end
+    for i = #activeRollEntries, 1, -1 do
+        local e = activeRollEntries[i]
+        if e.rollID == rollID then
+            return e
+        end
+    end
+    return nil
+end
+
+local function CollectRollButtons(frame)
+    local map = {}
+    if not frame then
+        return map
+    end
+    local named = {
+        { frame.PassButton, "pass" },
+        { frame.NeedButton, "need" },
+        { frame.GreedButton, "greed" },
+        { frame.DisenchantButton, "de" },
+        { frame.TransmogButton, "transmog" },
+    }
+    local fname = frame.GetName and frame:GetName()
+    if fname then
+        named[#named + 1] = { _G[fname .. "PassButton"], "pass" }
+        named[#named + 1] = { _G[fname .. "NeedButton"], "need" }
+        named[#named + 1] = { _G[fname .. "GreedButton"], "greed" }
+        named[#named + 1] = { _G[fname .. "DisenchantButton"], "de" }
+        named[#named + 1] = { _G[fname .. "TransmogButton"], "transmog" }
+        named[#named + 1] = { _G[fname .. "RollButton"], "need" }
+    end
+    for _, pair in ipairs(named) do
+        local btn, choice = pair[1], pair[2]
+        if btn and type(btn) == "table" and not map[btn] then
+            map[btn] = choice
+        end
+    end
+    if frame.GetChildren then
+        local typeMap = { [0] = "pass", [1] = "need", [2] = "greed", [3] = "de", [4] = "transmog" }
+        for _, child in ipairs({ frame:GetChildren() }) do
+            if child and child.IsObjectType and child:IsObjectType("Button") and not map[child] then
+                if type(child.rollType) == "number" and typeMap[child.rollType] then
+                    map[child] = typeMap[child.rollType]
+                else
+                    local cname = (child.GetName and child:GetName()) or ""
+                    if cname ~= "" and not cname:find("Icon") then
+                        if cname:find("Pass") then
+                            map[child] = "pass"
+                        elseif cname:find("Need") then
+                            map[child] = "need"
+                        elseif cname:find("Greed") then
+                            map[child] = "greed"
+                        elseif cname:find("Disenchant") or cname:find("DE") then
+                            map[child] = "de"
+                        elseif cname:find("Transmog") then
+                            map[child] = "transmog"
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return map
+end
+
+local function ParticipantsForChoice(entry, choice)
+    local out = {}
+    if not entry then
+        return out
+    end
+    for _, p in ipairs(SortedParticipants(entry)) do
+        if p.choice == choice then
+            out[#out + 1] = p
+        end
+    end
+    return out
+end
+
+local function ResolveButtonRollID(btn)
+    local current = btn
+    while current do
+        if current.rollID then
+            return current.rollID
+        end
+        current = current.GetParent and current:GetParent()
+    end
+    return nil
+end
+
+SetupFrameRollButtons = function(frame)
+    local buttons = CollectRollButtons(frame)
+    for btn, choice in pairs(buttons) do
+        if not btn.rwmfBadge then
+            local badge = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            badge:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 2, -2)
+            if badge.SetFont then
+                local fontPath = badge:GetFont()
+                if fontPath then
+                    badge:SetFont(fontPath, 11, "OUTLINE")
+                end
+            end
+            badge:Hide()
+            btn.rwmfBadge = badge
+        end
+        btn.rwmfChoice = choice
+        if not hooked["btnTooltip" .. tostring(btn)] and type(btn.HookScript) == "function" then
+            hooked["btnTooltip" .. tostring(btn)] = true
+            btn:HookScript("OnEnter", function(self)
+                if not db or not db.showButtonCounts then
+                    return
+                end
+                local rollID = ResolveButtonRollID(self)
+                local entry = FindActiveEntryByRollID(rollID)
+                if not entry then
+                    return
+                end
+                local list = ParticipantsForChoice(entry, self.rwmfChoice)
+                if #list == 0 then
+                    return
+                end
+                if not GameTooltip:IsShown() or GameTooltip:GetOwner() ~= self then
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    GameTooltip:SetText(ChoiceLabel(self.rwmfChoice))
+                end
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine(ChoiceColoredText(self.rwmfChoice) .. " (" .. #list .. "):")
+                for _, p in ipairs(list) do
+                    local right = p.roll and ("|cffffffff" .. p.roll .. "|r") or ""
+                    GameTooltip:AddDoubleLine(ColorizeName(p.name, p.class), right)
+                end
+                GameTooltip:Show()
+            end)
+        end
+    end
+end
+
+RefreshButtonBadges = function()
+    local enabled = db and db.showButtonCounts
+    for _, frame in ipairs(AllGroupLootFrames()) do
+        SetupFrameRollButtons(frame)
+        local buttons = CollectRollButtons(frame)
+        local entry = (enabled and frame.IsShown and frame:IsShown() and frame.rollID) and FindActiveEntryByRollID(frame.rollID) or nil
+        local counts = {}
+        if entry and entry.participants then
+            for _, p in pairs(entry.participants) do
+                if p.choice then
+                    counts[p.choice] = (counts[p.choice] or 0) + 1
+                end
+            end
+        end
+        for btn, choice in pairs(buttons) do
+            if btn.rwmfBadge then
+                local c = counts[choice] or 0
+                if enabled and c > 0 then
+                    local rgb = CHOICE_RGB[choice] or { 1, 1, 1 }
+                    btn.rwmfBadge:SetText(tostring(c))
+                    btn.rwmfBadge:SetTextColor(rgb[1], rgb[2], rgb[3])
+                    btn.rwmfBadge:Show()
+                else
+                    btn.rwmfBadge:Hide()
+                end
+            end
+        end
+    end
+end
+
+local function GetLiveRollEntries()
+    local list = {}
+    local now = time()
+    local clientNow = GetTime and GetTime() or 0
+    for _, e in ipairs(activeRollEntries) do
+        if not e.liveDismissed then
+            if e.isTest then
+                if testActive or (e.finished and e.finishedClientTime and (clientNow - e.finishedClientTime) <= LIVE_LINGER_SECONDS) then
+                    list[#list + 1] = e
+                end
+            else
+                if not e.finished then
+                    if now - (e.startedAt or now) <= LIVE_ACTIVE_TTL then
+                        list[#list + 1] = e
+                    end
+                elseif e.finishedClientTime and (clientNow - e.finishedClientTime) <= LIVE_LINGER_SECONDS then
+                    list[#list + 1] = e
+                end
+            end
+        end
+    end
+    return list
+end
+
+local function FormatLiveEntryStatus(entry)
+    if entry.allPassed then
+        return "|cff999999" .. L.ALL_PASSED .. "|r"
+    end
+    if entry.winner then
+        local rollTxt = entry.winRoll and (" (" .. entry.winRoll .. ")") or ""
+        return "|cff33ff99" .. ShortName(entry.winner) .. rollTxt .. "|r"
+    end
+    if entry.rollID and GetLootRollTimeLeft then
+        local ok, ms = pcall(GetLootRollTimeLeft, entry.rollID)
+        local plainMs = ok and tonumber(Plain(ms))
+        if plainMs and plainMs > 0 then
+            local sec = math.ceil(plainMs / 1000)
+            return "|cffffd100" .. sec .. "s|r"
+        end
+    end
+    return "|cffcccccc...|r"
+end
+
+local function SetCompactFont(fs, size)
+    if fs and fs.GetFont and fs.SetFont then
+        local path, _, flags = fs:GetFont()
+        if path then
+            fs:SetFont(path, size, flags)
+        end
+    end
+end
+
+local function CreateLiveUI()
+    local frame = CreateFrame("Frame", "RollWindowMoverLiveFrame", UIParent)
+    frame:SetSize(LIVE_WIDTH, 72)
+    frame:SetFrameStrata("MEDIUM")
+    frame:SetFrameLevel(3)
+    frame:SetClampedToScreen(true)
+    frame:SetMovable(true)
+    frame:EnableMouse(true)
+    frame:EnableMouseWheel(true)
+    frame:RegisterForDrag("LeftButton")
+
+    local bg = frame:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0.06, 0.07, 0.10, 0.90)
+    AddSlotBorder(frame, 0.2, 0.6, 1, 0.75)
+
+    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    title:SetPoint("TOPLEFT", 7, -4)
+    SetCompactFont(title, 11)
+    title:SetText(L.LIVE_TITLE)
+    frame.titleFS = title
+
+    local closeBtn = CreateFrame("Button", nil, frame)
+    closeBtn:SetSize(14, 14)
+    closeBtn:SetPoint("TOPRIGHT", -4, -3)
+    local closeFS = closeBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    closeFS:SetPoint("CENTER", 0, 0)
+    closeFS:SetText("×")
+    closeFS:SetTextColor(0.75, 0.75, 0.75)
+    closeBtn:SetScript("OnEnter", function()
+        closeFS:SetTextColor(1, 0.35, 0.35)
+    end)
+    closeBtn:SetScript("OnLeave", function()
+        closeFS:SetTextColor(0.75, 0.75, 0.75)
+    end)
+    closeBtn:SetScript("OnClick", function()
+        for _, e in ipairs(GetLiveRollEntries()) do
+            e.liveDismissed = true
+        end
+        RefreshLiveUI()
+    end)
+
+    local sep = frame:CreateTexture(nil, "ARTWORK")
+    sep:SetHeight(1)
+    sep:SetPoint("TOPLEFT", 5, -18)
+    sep:SetPoint("TOPRIGHT", -5, -18)
+    sep:SetColorTexture(0.2, 0.4, 0.6, 0.45)
+
+    local previewText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    previewText:SetPoint("TOP", 0, -24)
+    previewText:SetWidth(LIVE_WIDTH - 16)
+    SetCompactFont(previewText, 10)
+    previewText:SetText(L.LIVE_PREVIEW_HINT)
+    previewText:Hide()
+    frame.previewText = previewText
+
+    local moreText = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    moreText:SetPoint("BOTTOMLEFT", 6, 4)
+    moreText:SetPoint("BOTTOMRIGHT", -6, 4)
+    SetCompactFont(moreText, 10)
+    moreText:SetJustifyH("CENTER")
+    moreText:Hide()
+    frame.moreText = moreText
+
+    frame:SetScript("OnDragStart", function(self)
+        self:StartMoving()
+    end)
+    frame:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local point, _, relativePoint, x, y = self:GetPoint(1)
+        if db then
+            db.livePoint, db.liveRelativePoint, db.liveX, db.liveY = point, relativePoint, x, y
+        end
+    end)
+    frame:SetScript("OnMouseWheel", function(self, delta)
+        if not mover or not mover:IsShown() or not db then
+            return
+        end
+        local nextScale = math.floor(math.min(MAX_SCALE, math.max(MIN_SCALE, (db.liveScale or 1) + delta * SCALE_STEP)) * 100 + 0.5) / 100
+        db.liveScale = nextScale
+        self:SetScale(nextScale)
+    end)
+
+    local cards = {}
+
+    local function GetCard(idx)
+        if cards[idx] then
+            return cards[idx]
+        end
+        local card = CreateFrame("Frame", nil, frame)
+        card:SetWidth(LIVE_WIDTH - 10)
+
+        local cbg = card:CreateTexture(nil, "BACKGROUND")
+        cbg:SetAllPoints()
+        cbg:SetColorTexture(1, 1, 1, 0.04)
+        card.bg = cbg
+
+        local iconBtn = CreateFrame("Button", nil, card)
+        iconBtn:SetSize(14, 14)
+        iconBtn:SetPoint("TOPLEFT", 4, -3)
+        local ico = iconBtn:CreateTexture(nil, "ARTWORK")
+        ico:SetAllPoints()
+        iconBtn.icon = ico
+        card.iconBtn = iconBtn
+
+        iconBtn:SetScript("OnEnter", function(self)
+            local e = card.entry
+            if not e then
+                return
+            end
+            GameTooltip:SetOwner(self, "ANCHOR_CURSOR_RIGHT")
+            if e.rollID and not e.isTest and GameTooltip.SetLootRollItem then
+                local ok = pcall(GameTooltip.SetLootRollItem, GameTooltip, e.rollID)
+                if not ok and e.itemLink then
+                    GameTooltip:SetHyperlink(e.itemLink)
+                end
+            elseif e.itemLink then
+                GameTooltip:SetHyperlink(e.itemLink)
+            end
+            GameTooltip:Show()
+        end)
+        iconBtn:SetScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+        iconBtn:SetScript("OnClick", function()
+            local e = card.entry
+            if not e then
+                return
+            end
+            if e.itemLink and IsShiftKeyDown() and ChatEdit_InsertLink then
+                ChatEdit_InsertLink(e.itemLink)
+            elseif e.id then
+                OpenRollDetails(e.id)
+            end
+        end)
+
+        local statusFS = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        statusFS:SetPoint("TOPRIGHT", -4, -4)
+        SetCompactFont(statusFS, 10)
+        statusFS:SetJustifyH("RIGHT")
+        card.statusFS = statusFS
+
+        local itemFS = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        itemFS:SetPoint("LEFT", iconBtn, "RIGHT", 4, 0)
+        itemFS:SetPoint("RIGHT", statusFS, "LEFT", -4, 0)
+        SetCompactFont(itemFS, 10)
+        itemFS:SetJustifyH("LEFT")
+        itemFS:SetWordWrap(false)
+        card.itemFS = itemFS
+
+        local waitingFS = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        waitingFS:SetPoint("TOPLEFT", 22, -19)
+        SetCompactFont(waitingFS, 10)
+        waitingFS:SetText(L.WAITING_ROLLS)
+        waitingFS:Hide()
+        card.waitingFS = waitingFS
+
+        card.rows = {}
+        for r = 1, 5 do
+            local row = CreateFrame("Frame", nil, card)
+            row:SetWidth(LIVE_WIDTH - 14)
+            row:EnableMouse(true)
+
+            local cIco = row:CreateTexture(nil, "ARTWORK")
+            cIco:SetSize(12, 12)
+            cIco:SetPoint("TOPLEFT", 2, 0)
+            row.icon = cIco
+
+            local countFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            countFS:SetPoint("TOPLEFT", cIco, "TOPRIGHT", 2, 0)
+            countFS:SetWidth(13)
+            SetCompactFont(countFS, 10)
+            countFS:SetJustifyH("LEFT")
+            row.countFS = countFS
+
+            local namesFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            namesFS:SetPoint("TOPLEFT", countFS, "TOPRIGHT", 1, 0)
+            namesFS:SetWidth(LIVE_WIDTH - 48)
+            SetCompactFont(namesFS, 10)
+            namesFS:SetJustifyH("LEFT")
+            namesFS:SetWordWrap(true)
+            row.namesFS = namesFS
+
+            row:SetScript("OnEnter", function(self)
+                local e = card.entry
+                local ch = self.choice
+                if not e or not ch then
+                    return
+                end
+                local plist = ParticipantsForChoice(e, ch)
+                if #plist == 0 then
+                    return
+                end
+                GameTooltip:SetOwner(self, "ANCHOR_CURSOR_RIGHT")
+                local qr, qg, qb = ItemQualityColor(e.itemQuality)
+                GameTooltip:AddLine(e.itemName or "Item", qr, qg, qb)
+                GameTooltip:AddLine(ChoiceColoredText(ch) .. " (" .. #plist .. "):")
+                for _, p in ipairs(plist) do
+                    local right = p.roll and ("|cffffffff" .. p.roll .. "|r") or ""
+                    GameTooltip:AddDoubleLine(ColorizeName(p.name, p.class), right)
+                end
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function()
+                GameTooltip:Hide()
+            end)
+
+            row:Hide()
+            card.rows[r] = row
+        end
+
+        card:Hide()
+        cards[idx] = card
+        return card
+    end
+
+    local updateAccum = 0
+    frame:SetScript("OnUpdate", function(_, elapsed)
+        updateAccum = updateAccum + (elapsed or 0)
+        if updateAccum < 0.15 then
+            return
+        end
+        updateAccum = 0
+        local list = GetLiveRollEntries()
+        local hasFinishedExpired = false
+        local clientNow = GetTime and GetTime() or 0
+        for _, e in ipairs(activeRollEntries) do
+            if e.finished and e.finishedClientTime and (clientNow - e.finishedClientTime) > LIVE_LINGER_SECONDS and not e.liveExpiredHandled then
+                e.liveExpiredHandled = true
+                hasFinishedExpired = true
+            end
+        end
+        if hasFinishedExpired or (#list == 0 and not (mover and mover:IsShown())) then
+            RefreshLiveUI()
+            return
+        end
+        for i = 1, math.min(#list, LIVE_MAX_CARDS) do
+            local card = cards[i]
+            if card and card:IsShown() and card.entry then
+                card.statusFS:SetText(FormatLiveEntryStatus(card.entry))
+            end
+        end
+    end)
+
+    function frame:Refresh()
+        if not db or not db.showLiveRolls then
+            self:Hide()
+            return
+        end
+        self:SetScale(db.liveScale or 1)
+        ApplyCombatVisibility(self)
+        local entries = GetLiveRollEntries()
+        local unlockPreview = mover and mover:IsShown() and #entries == 0
+        if #entries == 0 and not unlockPreview then
+            self:Hide()
+            return
+        end
+
+        if unlockPreview then
+            title:SetText(L.LIVE_TITLE)
+            previewText:Show()
+            moreText:Hide()
+            for _, c in ipairs(cards) do
+                c:Hide()
+            end
+            self:SetHeight(72)
+            self:Show()
+            return
+        end
+
+        previewText:Hide()
+        title:SetText(L.LIVE_TITLE .. " (" .. #entries .. ")")
+
+        local visibleCount = math.min(#entries, LIVE_MAX_CARDS)
+        local yOffset = -21
+        for i = 1, visibleCount do
+            local entry = entries[i]
+            local card = GetCard(i)
+            card.entry = entry
+            card.iconBtn.icon:SetTexture(entry.itemIcon or "Interface\\Icons\\INV_Misc_QuestionMark")
+            local qr, qg, qb = ItemQualityColor(entry.itemQuality)
+            card.itemFS:SetText(entry.itemName or "Item")
+            card.itemFS:SetTextColor(qr, qg, qb)
+            card.statusFS:SetText(FormatLiveEntryStatus(entry))
+
+            local rowIndex = 0
+            local cardY = -19
+            for _, ch in ipairs(CHOICE_ORDER) do
+                local plist = ParticipantsForChoice(entry, ch)
+                if #plist > 0 then
+                    rowIndex = rowIndex + 1
+                    local row = card.rows[rowIndex]
+                    row.choice = ch
+                    row.icon:SetTexture(ChoiceIconTexture(ch))
+                    local rgb = CHOICE_RGB[ch] or { 1, 1, 1 }
+                    row.countFS:SetText(tostring(#plist))
+                    row.countFS:SetTextColor(rgb[1], rgb[2], rgb[3])
+
+                    local parts = {}
+                    local limit = math.min(#plist, LIVE_MAX_INLINE_NAMES)
+                    for idx = 1, limit do
+                        local p = plist[idx]
+                        local namePart = ColorizeName(ShortName(p.name) ~= "" and p.name or "?", p.class)
+                        if p.isWinner then
+                            namePart = "|TInterface\\GroupFrame\\UI-Group-LeaderIcon:10:10|t" .. namePart
+                        end
+                        if p.roll then
+                            namePart = namePart .. "|cffcccccc(" .. p.roll .. ")|r"
+                        end
+                        parts[#parts + 1] = namePart
+                    end
+                    local text = table.concat(parts, ", ")
+                    if #plist > limit then
+                        text = text .. " |cff999999" .. string.format(L.MORE_PLAYERS, #plist - limit) .. "|r"
+                    end
+                    row.namesFS:SetText(text)
+                    local strH = row.namesFS.GetStringHeight and row.namesFS:GetStringHeight() or 12
+                    local rowH = math.max(13, math.ceil(strH) + 1)
+                    row:SetHeight(rowH)
+                    row:ClearAllPoints()
+                    row:SetPoint("TOPLEFT", card, "TOPLEFT", 3, cardY)
+                    row:Show()
+                    cardY = cardY - rowH - 1
+                end
+            end
+
+            for r = rowIndex + 1, #card.rows do
+                card.rows[r]:Hide()
+            end
+
+            if rowIndex == 0 then
+                card.waitingFS:Show()
+                cardY = cardY - 13
+            else
+                card.waitingFS:Hide()
+            end
+
+            local cardH = math.max(32, -cardY + 2)
+            card:SetHeight(cardH)
+            card:ClearAllPoints()
+            card:SetPoint("TOPLEFT", self, "TOPLEFT", 5, yOffset)
+            card:Show()
+            yOffset = yOffset - cardH - 3
+        end
+
+        for i = visibleCount + 1, #cards do
+            cards[i]:Hide()
+        end
+
+        local extra = #entries - visibleCount
+        if extra > 0 then
+            moreText:SetText(string.format(L.MORE_ITEMS_LIVE, extra))
+            moreText:Show()
+            yOffset = yOffset - 13
+        else
+            moreText:Hide()
+        end
+
+        self:SetHeight(math.max(48, -yOffset + 2))
+        self:Show()
+    end
+
+    frame:Hide()
+    return frame
+end
+
+PlaceLiveFrame = function()
+    if not liveFrame then
+        return
+    end
+    liveFrame:ClearAllPoints()
+    if db and db.livePoint then
+        liveFrame:SetPoint(db.livePoint, UIParent, db.liveRelativePoint, db.liveX, db.liveY)
+        return
+    end
+    if mover then
+        local mx = mover:GetCenter()
+        local ux = UIParent and UIParent.GetWidth and (UIParent:GetWidth() / 2) or 500
+        if mx and mx > ux then
+            liveFrame:SetPoint("BOTTOMRIGHT", mover, "BOTTOMLEFT", -12, 0)
+        else
+            liveFrame:SetPoint("BOTTOMLEFT", mover, "BOTTOMRIGHT", 12, 0)
+        end
+    else
+        liveFrame:SetPoint("CENTER", UIParent, "CENTER", 260, 0)
+    end
+end
+
+RefreshLiveUI = function()
+    if liveFrame and liveFrame.Refresh then
+        liveFrame:Refresh()
+    end
+end
+
+RefreshLiveRollVisuals = function()
+    RefreshButtonBadges()
+    RefreshLiveUI()
 end
 
 local function UpdateMinimapButtonPosition()
@@ -3137,7 +3984,7 @@ end
 
 local function CreateSettingsUI()
     local frame = CreateFrame("Frame", "RollWindowMoverSettingsFrame", UIParent)
-    frame:SetSize(380, 470)
+    frame:SetSize(400, 526)
     frame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
     frame:SetFrameStrata("DIALOG")
     frame:SetClampedToScreen(true)
@@ -3164,7 +4011,7 @@ local function CreateSettingsUI()
     end)
 
     local lockBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    lockBtn:SetSize(160, 26)
+    lockBtn:SetSize(170, 26)
     lockBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -42)
     lockBtn:SetScript("OnClick", function()
         if mover:IsShown() then
@@ -3175,7 +4022,7 @@ local function CreateSettingsUI()
     end)
 
     local resetBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    resetBtn:SetSize(160, 26)
+    resetBtn:SetSize(170, 26)
     resetBtn:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -20, -42)
     resetBtn:SetText(L.RESET_DEFAULTS)
     resetBtn:SetScript("OnClick", function()
@@ -3190,7 +4037,7 @@ local function CreateSettingsUI()
 
     local scaleSlider = CreateFrame("Slider", "RWMF_ScaleSlider", frame, "OptionsSliderTemplate")
     scaleSlider:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, -104)
-    scaleSlider:SetWidth(330)
+    scaleSlider:SetWidth(350)
     scaleSlider:SetMinMaxValues(MIN_SCALE, MAX_SCALE)
     scaleSlider:SetValueStep(SCALE_STEP)
     scaleSlider:SetObeyStepOnDrag(true)
@@ -3209,7 +4056,7 @@ local function CreateSettingsUI()
 
     local maxSlider = CreateFrame("Slider", "RWMF_MaxItemsSlider", frame, "OptionsSliderTemplate")
     maxSlider:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, -156)
-    maxSlider:SetWidth(330)
+    maxSlider:SetWidth(350)
     maxSlider:SetMinMaxValues(1, 10)
     maxSlider:SetValueStep(1)
     maxSlider:SetObeyStepOnDrag(true)
@@ -3263,26 +4110,44 @@ local function CreateSettingsUI()
         db.chatRollButton = self:GetChecked() and true or false
     end)
 
+    local liveRollsCheck = CreateFrame("CheckButton", "RWMF_LiveRollsCheck", frame, "UICheckButtonTemplate")
+    liveRollsCheck:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -318)
+    local liveRollsText = _G[liveRollsCheck:GetName() .. "Text"]
+    liveRollsText:SetText(L.SHOW_LIVE_ROLLS)
+    liveRollsCheck:SetScript("OnClick", function(self)
+        db.showLiveRolls = self:GetChecked() and true or false
+        RefreshLiveUI()
+    end)
+
+    local btnCountsCheck = CreateFrame("CheckButton", "RWMF_BtnCountsCheck", frame, "UICheckButtonTemplate")
+    btnCountsCheck:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -346)
+    local btnCountsText = _G[btnCountsCheck:GetName() .. "Text"]
+    btnCountsText:SetText(L.SHOW_BUTTON_COUNTS)
+    btnCountsCheck:SetScript("OnClick", function(self)
+        db.showButtonCounts = self:GetChecked() and true or false
+        RefreshButtonBadges()
+    end)
+
     local sep2 = frame:CreateTexture(nil, "ARTWORK")
     sep2:SetHeight(1)
-    sep2:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -324)
-    sep2:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, -324)
+    sep2:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -380)
+    sep2:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, -380)
     sep2:SetColorTexture(0.2, 0.4, 0.6, 0.5)
 
     local testLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    testLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -336)
+    testLabel:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -392)
     testLabel:SetText(L.PREVIEW_ROLLS)
 
     local t1Btn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    t1Btn:SetSize(78, 24)
-    t1Btn:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -360)
+    t1Btn:SetSize(84, 24)
+    t1Btn:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -416)
     t1Btn:SetText(L.ITEM_1)
     t1Btn:SetScript("OnClick", function()
         StartTest(1)
     end)
 
     local t4Btn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    t4Btn:SetSize(78, 24)
+    t4Btn:SetSize(84, 24)
     t4Btn:SetPoint("LEFT", t1Btn, "RIGHT", 8, 0)
     t4Btn:SetText(L.ITEM_4)
     t4Btn:SetScript("OnClick", function()
@@ -3290,7 +4155,7 @@ local function CreateSettingsUI()
     end)
 
     local t10Btn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    t10Btn:SetSize(82, 24)
+    t10Btn:SetSize(86, 24)
     t10Btn:SetPoint("LEFT", t4Btn, "RIGHT", 8, 0)
     t10Btn:SetText(L.ITEM_10)
     t10Btn:SetScript("OnClick", function()
@@ -3298,7 +4163,7 @@ local function CreateSettingsUI()
     end)
 
     local tStopBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    tStopBtn:SetSize(78, 24)
+    tStopBtn:SetSize(82, 24)
     tStopBtn:SetPoint("LEFT", t10Btn, "RIGHT", 8, 0)
     tStopBtn:SetText(L.STOP_TEST)
     tStopBtn:SetScript("OnClick", function()
@@ -3307,8 +4172,8 @@ local function CreateSettingsUI()
     end)
 
     local historyBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    historyBtn:SetSize(340, 26)
-    historyBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -396)
+    historyBtn:SetSize(360, 26)
+    historyBtn:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -452)
     historyBtn:SetText(L.OPEN_HISTORY)
     historyBtn:SetScript("OnClick", function()
         ToggleHistoryWindow()
@@ -3328,6 +4193,8 @@ local function CreateSettingsUI()
         minimapCheck:SetChecked(db.showMinimapButton and true or false)
         groupChatCheck:SetChecked(db.groupRollChat and true or false)
         chatBtnCheck:SetChecked(db.chatRollButton and true or false)
+        liveRollsCheck:SetChecked(db.showLiveRolls and true or false)
+        btnCountsCheck:SetChecked(db.showButtonCounts and true or false)
     end
 
     frame:Hide()
@@ -3339,6 +4206,8 @@ local function PrintHelp()
     print("  /rollmove - unlock or lock the loot roll anchor")
     print("  /rollmove config - open the settings window")
     print("  /rollmove history - open the roll history & details ledger")
+    print("  /rollmove live - toggle live 'Who rolled what' window on screen")
+    print("  /rollmove buttons - toggle vote counts & tooltips on roll buttons")
     print("  /rollmove chatgroup - toggle grouping roll spam in chat")
     print("  /rollmove chatbtn - toggle clickable [Rolls] button in chat")
     print("  /rollmove scale <0.5-2> - set the window scale")
@@ -3394,6 +4263,20 @@ SlashCmdList.ROLLWINDOWMOVERFOREVER = function(input)
         ToggleSettings()
     elseif command == "history" or command == "log" or command == "rolls" then
         ToggleHistoryWindow()
+    elseif command == "live" then
+        db.showLiveRolls = not db.showLiveRolls
+        RefreshLiveUI()
+        Print("live roll window: " .. (db.showLiveRolls and "|cff33ff99enabled|r" or "|cffff3333disabled|r"))
+        if settingsFrame and settingsFrame.Refresh then
+            settingsFrame:Refresh()
+        end
+    elseif command == "buttons" or command == "counts" then
+        db.showButtonCounts = not db.showButtonCounts
+        RefreshButtonBadges()
+        Print("roll button counts: " .. (db.showButtonCounts and "|cff33ff99enabled|r" or "|cffff3333disabled|r"))
+        if settingsFrame and settingsFrame.Refresh then
+            settingsFrame:Refresh()
+        end
     elseif command == "chatgroup" then
         db.groupRollChat = not db.groupRollChat
         Print("group roll spam: " .. (db.groupRollChat and "|cff33ff99enabled|r" or "|cffff3333disabled|r"))
@@ -3478,23 +4361,37 @@ local function InstallOpenNewFrameHook()
             return result
         end
     end
+    local function RecordSelfRollChoice(rollID, rollType)
+        if not rollID or IsTestRoll(rollID) then
+            return
+        end
+        local typeMap = { [0] = "pass", [1] = "need", [2] = "greed", [3] = "de", [4] = "transmog" }
+        local choice = typeMap[rollType]
+        if choice then
+            for _, e in ipairs(activeRollEntries) do
+                if e.rollID == rollID then
+                    e.liveDismissed = false
+                    RecordParticipant(e, PlayerSelfName(), choice, nil, true)
+                    RefreshHistoryUI()
+                    RefreshLiveRollVisuals()
+                    break
+                end
+            end
+        end
+    end
     if not rollOnLootHooked and type(RollOnLoot) == "function" and hooksecurefunc then
         rollOnLootHooked = true
         hooksecurefunc("RollOnLoot", function(rollID, rollType)
-            if not rollID or IsTestRoll(rollID) then
+            if StaticPopup_Visible and (StaticPopup_Visible("CONFIRM_LOOT_ROLL") or StaticPopup_Visible("LOOT_BIND_CONFIRM")) then
                 return
             end
-            local typeMap = { [0] = "pass", [1] = "need", [2] = "greed", [3] = "de", [4] = "transmog" }
-            local choice = typeMap[rollType]
-            if choice then
-                for _, e in ipairs(activeRollEntries) do
-                    if e.rollID == rollID then
-                        RecordParticipant(e, PlayerSelfName(), choice, nil, true)
-                        RefreshHistoryUI()
-                        break
-                    end
-                end
-            end
+            RecordSelfRollChoice(rollID, rollType)
+        end)
+    end
+    if not confirmLootRollHooked and type(ConfirmLootRoll) == "function" and hooksecurefunc then
+        confirmLootRollHooked = true
+        hooksecurefunc("ConfirmLootRoll", function(rollID, rollType)
+            RecordSelfRollChoice(rollID, rollType)
         end)
     end
 end
@@ -3514,12 +4411,14 @@ events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("START_LOOT_ROLL")
+events:RegisterEvent("CHAT_MSG_LOOT")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
 SafeRegisterEvent(events, "LOOT_HISTORY_ROLL_CHANGED")
 SafeRegisterEvent(events, "LOOT_HISTORY_ROLL_COMPLETE")
 SafeRegisterEvent(events, "LOOT_HISTORY_UPDATE_DROP")
-events:SetScript("OnEvent", function(self, event, arg1, arg2)
+events:SetScript("OnEvent", function(self, event, ...)
+    local arg1, arg2 = ...
     local skipApplyAll = false
     if event == "ADDON_LOADED" then
         if arg1 == "Chattynator" and db then
@@ -3533,6 +4432,9 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
         db = RollWindowMoverForeverDB
         if type(db.scale) ~= "number" then
             db.scale = 1
+        end
+        if type(db.liveScale) ~= "number" then
+            db.liveScale = 1
         end
         if type(db.maxItems) ~= "number" then
             db.maxItems = 4
@@ -3551,6 +4453,12 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
         end
         if type(db.chatRollButton) ~= "boolean" then
             db.chatRollButton = true
+        end
+        if type(db.showLiveRolls) ~= "boolean" then
+            db.showLiveRolls = true
+        end
+        if type(db.showButtonCounts) ~= "boolean" then
+            db.showButtonCounts = true
         end
         if type(db.history) ~= "table" then
             db.history = {}
@@ -3575,6 +4483,8 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
         UpdateMinimapButtonPosition()
         settingsFrame = CreateSettingsUI()
         historyFrame = CreateHistoryUI()
+        liveFrame = CreateLiveUI()
+        PlaceLiveFrame()
 
         InstallOpenNewFrameHook()
         InstallChatIntegrations()
@@ -3594,6 +4504,7 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
             if _G.GroupLootContainer then
                 _G.GroupLootContainer:SetAlpha(0)
             end
+            ApplyCombatVisibility(liveFrame)
         end
     elseif event == "PLAYER_REGEN_ENABLED" then
         if combatHidden then
@@ -3604,6 +4515,14 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
             if _G.GroupLootContainer then
                 _G.GroupLootContainer:SetAlpha(1)
             end
+            ApplyCombatVisibility(liveFrame)
+        end
+    elseif event == "CHAT_MSG_LOOT" then
+        skipApplyAll = true
+        local cleanMsg = Plain(arg1)
+        if type(cleanMsg) == "string" and db then
+            local lineID = Plain(select(11, ...))
+            pcall(ProcessChatMessageDeduplicated, self, cleanMsg, lineID)
         end
     elseif event == "START_LOOT_ROLL" then
         if not chatFilterInstalled and db then

@@ -1,3 +1,10 @@
+## 1.4.0
+
+- **Live On-Screen Roll Tracker ("Who Rolled What")**: Even with chat roll spam hidden, you can now see in real time who pressed **Need / Greed / Disenchant / Transmog / Pass** for each item in a compact movable window — including *after* you've already made your own roll and Blizzard's roll bar closes. Lingers briefly (2 seconds) after a roll finishes to show the winner, then hides automatically.
+- **Vote Counts & Player Tooltips on Roll Buttons**: Each Need / Greed / Disenchant / Transmog / Pass button on the loot roll bar now shows how many players picked it, and hovering any button lists their class-colored names and roll numbers.
+- **Live Test Roll Preview**: `/rollmove test` now simulates party members clicking buttons over a few seconds so you can preview and position the live tracker anytime.
+- **New Settings & Commands**: Toggle the live tracker (`/rollmove live`) and button vote counts (`/rollmove buttons`) directly in `/rollmove config` or via slash commands.
+
 ## 1.3.4
 
 - Fixed item tooltips flickering when hovering over loot roll icons while other players are rolling.

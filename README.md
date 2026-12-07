@@ -7,6 +7,7 @@ Made for **WoW Forever** (`_forever_` / `_classic_beta_`, Interface 16001), also
 
 - **Move & Resize**: Drag the stack anchor anywhere and scroll to scale (`50%–200%`), with interactive preview for 1–10 rolls.
 - **Roll Queue**: Configure `1–10` simultaneous visible loot roll frames; extra items wait in queue.
+- **Live On-Screen Roll Tracker**: Shows in real time who clicked Need / Greed / Disenchant / Transmog / Pass for every active item in a compact movable window (even after you've rolled and Blizzard's bar closed), plus vote count badges and player tooltips directly on each roll button.
 - **Chat Roll Anti-Spam**: Suppresses noisy intermediate roll lines and groups them into one clickable `[+ Rolls (N)]` line that expands inline (compatible with both Blizzard chat and **Chattynator**).
 - **Roll History Ledger**: Click `[Details]` / `[Rolls]` in chat (or use `/rollmove history`) to inspect every player's choice, roll number, class color, and winner. Hover links in chat for a quick tooltip preview.
 - **Hide in Combat & Minimap Button**: Optional combat hiding and quick-access minimap button (`enUS` / `ruRU`).
@@ -18,6 +19,8 @@ Made for **WoW Forever** (`_forever_` / `_classic_beta_`, Interface 16001), also
 | `/rollmove` | Show or hide the loot roll anchor |
 | `/rollmove config` | Open the graphical settings window |
 | `/rollmove history` | Open the Roll History & details ledger |
+| `/rollmove live` | Toggle the live on-screen "Who rolled what" window |
+| `/rollmove buttons` | Toggle vote counts & player tooltips on roll buttons |
 | `/rollmove chatgroup` | Toggle grouping roll spam into one expandable chat line |
 | `/rollmove chatbtn` | Toggle clickable `[Details]` / `[Rolls]` button on roll messages in chat |
 | `/rollmove scale <0.5-2>` | Set the roll window scale |
